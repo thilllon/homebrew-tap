@@ -69,3 +69,84 @@ jobs:
         with:
           name: bottles_${{ matrix.os }}
           path: '*.bottle.*'
+
+  # test-bot tests formulae only. Its --only-tap-syntax step checks casks too (brew style, brew
+  # readall and an offline brew audit of the whole tap), but nothing audits a cask online or
+  # installs it. For a pull request that adds or changes a cask, the two jobs below do what
+  # test-bot does for a formula: brew style, brew audit --online (--new for a new cask) and an
+  # install, on macOS.
+  changed-casks:
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      casks: ${{ steps.find.outputs.casks }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          # The pull request's merge commit and its first parent, the base it merges into.
+          fetch-depth: 2
+          persist-credentials: false
+
+      - name: Find the casks this pull request adds or changes
+        id: find
+        run: |
+          changes=$(git diff --name-status --no-renames --diff-filter=AM HEAD^1 HEAD -- 'Casks/*.rb')
+          casks='[]'
+          while IFS=$'\t' read -r status path; do
+            [[ -n "$path" ]] || continue
+            token=$(basename "$path" .rb)
+            if ! [[ "$token" =~ ^[a-z0-9][a-z0-9@._+-]*$ ]]; then
+              echo "::error file=$path::'$token' is not a cask token."
+              exit 1
+            fi
+            casks=$(jq -c --arg token "$token" --arg status "$status" '. + [{token: $token, new: ($status == "A")}]' <<<"$casks")
+          done <<<"$changes"
+          echo "casks=$casks" >> "$GITHUB_OUTPUT"
+
+  test-cask:
+    needs: changed-casks
+    if: needs.changed-casks.outputs.casks != '[]'
+    strategy:
+      fail-fast: false
+      matrix:
+        cask: ${{ fromJSON(needs.changed-casks.outputs.casks) }}
+    name: test-cask (${{ matrix.cask.token }})
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      CASK: ${{ matrix.cask.token }}
+      NEW_CASK: ${{ matrix.cask.new }}
+    steps:
+      # Checks out this tap and registers the checkout as the tap, so the cask below is the one
+      # brew loads.
+      - name: Set up Homebrew
+        id: set-up-homebrew
+        uses: Homebrew/actions/setup-homebrew@848c272c7bfe984a197bd4d16383f4c106ec61e6 # 2026.09.21.1
+
+      - name: Style and audit
+        env:
+          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
+        run: |
+          brew style --cask "$TAP_NAME/$CASK"
+          # Every audit a new cask gets (--new: also --online, --strict and --signing) or a changed
+          # one gets with --strict --online, except two that do not apply to this tap:
+          #   github_repository  homebrew/cask's notability bar (stars, forks and watchers of the
+          #                      upstream repository, and its age), for what it accepts from others
+          #   token_conflicts    a homebrew/core formula of the same name (peekaboo has one): this
+          #                      tap's casks are installed by their full name, thilllon/tap/<cask>
+          audit_args=(--strict --online "--except=github_repository,token_conflicts")
+          if [[ "$NEW_CASK" == true ]]; then
+            audit_args+=(--new)
+          fi
+          brew audit --cask "${audit_args[@]}" "$TAP_NAME/$CASK"
+
+      - name: Install and zap
+        env:
+          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
+        run: |
+          brew install --cask "$TAP_NAME/$CASK"
+          brew uninstall --cask --zap "$TAP_NAME/$CASK"

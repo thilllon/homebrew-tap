@@ -1,0 +1,273 @@
+# Keeps Casks/peekaboo.rb at the latest release of Peekaboo.
+#
+# Peekaboo is released from github.com/thilllon/peekaboo by its `mise run release`: a disk image
+# signed with the Developer ID of team 2TVJLWWX33, notarized and stapled, published on a GitHub
+# Release together with a latest.json that names it. latest.json is the source of truth for the
+# version, as it is for the app's own updater. Nothing there can push here (that would need a
+# cross-repository token), so this tap polls it instead and needs only its own GITHUB_TOKEN.
+#
+# A new version reaches main only after every check below has passed:
+#   check   latest.json names a higher build than the cask's version has; the disk image it names
+#           is downloaded and attached read-only on macOS: Gatekeeper must accept the disk image
+#           and the app in it as notarized, and the app must carry a valid Developer ID signature
+#           of team 2TVJLWWX33 for com.thilllon.Peekaboo and be the version and build latest.json
+#           names; only then are the cask's version and sha256 rewritten
+#   verify  brew style, audit --online, install --cask, `peekaboo --version` and uninstall --zap,
+#           on macOS, run against exactly the rewritten file from `check`
+#   commit  that same file is committed and pushed to main
+#
+# The commit is pushed from the commit the run started on. If main moved in the meantime the
+# push is rejected and the next scheduled run starts over, so a concurrent edit to the cask is
+# never overwritten.
+
+name: Bump peekaboo
+
+on:
+  schedule:
+    # Every three hours, half way between two runs of bump.yml, so the two rarely push at once. A
+    # version older than the interval is picked up by the next run.
+    - cron: "53 1-23/3 * * *"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: ${{ github.workflow }}
+  cancel-in-progress: false
+
+defaults:
+  run:
+    shell: bash -xeuo pipefail {0}
+
+env:
+  CASK: peekaboo
+  CASK_PATH: Casks/peekaboo.rb
+  SOURCE_REPOSITORY: thilllon/peekaboo
+  # The only signer accepted: a Developer ID Application certificate of Peekaboo's team, for
+  # Peekaboo's bundle identifier. The app's own updater requires the same of an update.
+  TEAM_ID: 2TVJLWWX33
+  BUNDLE_ID: com.thilllon.Peekaboo
+
+jobs:
+  check:
+    # The commit job pushes to main, so a run dispatched on another branch must not get that far:
+    # it would fast-forward main to that branch's unreviewed commits.
+    if: github.ref == 'refs/heads/main'
+    # hdiutil, codesign and spctl: the disk image is checked on macOS.
+    runs-on: macos-26
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      version: ${{ steps.compare.outputs.version }}
+      build: ${{ steps.compare.outputs.build }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Compare the cask with latest.json
+        id: compare
+        run: |
+          # A run that waited behind another in the concurrency queue still starts from the commit
+          # it was queued on. If main has moved since (usually because the earlier run already
+          # pushed this bump), its push would be rejected; leave the work to the next run.
+          git fetch --quiet --depth=1 origin main
+          if [[ "$(git rev-parse FETCH_HEAD)" != "$GITHUB_SHA" ]]; then
+            echo "::notice::main has moved since this run was queued; the next run will pick up any new version."
+            exit 0
+          fi
+          current=$(sed -nE 's|^  version "([^"]+)"$|\1|p' "$CASK_PATH")
+          # YYYYMMDD-<first six hex digits of the released commit>
+          version_pattern='^[0-9]{8}-[0-9a-f]{6}$'
+          if ! [[ "$current" =~ $version_pattern ]]; then
+            echo "::error::Could not read a version from $CASK_PATH (got '$current')."
+            exit 1
+          fi
+          curl -fsSL --retry 3 -o latest.json "https://github.com/$SOURCE_REPOSITORY/releases/latest/download/latest.json"
+          latest=$(jq -r .version latest.json)
+          if ! [[ "$latest" =~ $version_pattern ]]; then
+            echo "::error::The latest release's latest.json names version '$latest', which is not YYYYMMDD-<sha6>."
+            exit 1
+          fi
+          if [[ "$latest" == "$current" ]]; then
+            echo "The cask has $current, the latest release: nothing to do."
+            exit 0
+          fi
+          # The hash in a version is not orderable, so compare build numbers (the commit count of
+          # Peekaboo's main), as the app's own updater does. Every release carries the latest.json
+          # it was published with, which names its build.
+          curl -fsSL --retry 3 -o current.json "https://github.com/$SOURCE_REPOSITORY/releases/download/v$current/latest.json"
+          current_build=$(jq -r --arg version "$current" 'select(.version == $version) | .build' current.json)
+          latest_build=$(jq -r .build latest.json)
+          build_pattern='^[1-9][0-9]*$'
+          if ! [[ "$current_build" =~ $build_pattern ]]; then
+            echo "::error::Could not read the build of $current from its release's latest.json (got '$current_build')."
+            exit 1
+          fi
+          if ! [[ "$latest_build" =~ $build_pattern ]]; then
+            echo "::error::The latest release's latest.json names build '$latest_build', which is not a build number."
+            exit 1
+          fi
+          if (( latest_build <= current_build )); then
+            echo "The cask has $current (build $current_build) and the latest release is $latest (build $latest_build): nothing to do."
+            exit 0
+          fi
+          # The disk image latest.json names must be the one the cask's url gives for that version,
+          # since that is the file `brew install` will download.
+          placeholder='#{version}'
+          url_template=$(sed -nE 's|^  url "([^"]+)"$|\1|p' "$CASK_PATH")
+          url=${url_template//"$placeholder"/$latest}
+          dmg=$(jq -r .dmg latest.json)
+          if [[ "$dmg" != "$url" ]]; then
+            echo "::error::latest.json names the disk image '$dmg', not $url, which the cask's url gives for $latest."
+            exit 1
+          fi
+          echo "The cask has $current (build $current_build); the latest release is $latest (build $latest_build)."
+          {
+            echo "version=$latest"
+            echo "build=$latest_build"
+            echo "dmg=$dmg"
+          } >> "$GITHUB_OUTPUT"
+
+      - name: Verify the disk image
+        if: steps.compare.outputs.version != ''
+        env:
+          VERSION: ${{ steps.compare.outputs.version }}
+          BUILD: ${{ steps.compare.outputs.build }}
+          DMG: ${{ steps.compare.outputs.dmg }}
+        run: |
+          curl -fsSL --retry 3 -o Peekaboo.dmg "$DMG"
+          # Apple-anchored, a Developer ID Application leaf (1.2.840.113635.100.6.1.13) issued by
+          # the Developer ID CA (1.2.840.113635.100.6.2.6), of Peekaboo's team.
+          developer_id="anchor apple generic and certificate 1[field.1.2.840.113635.100.6.2.6] exists and certificate leaf[field.1.2.840.113635.100.6.1.13] exists and certificate leaf[subject.OU] = \"$TEAM_ID\""
+          # With its assessments off, spctl accepts anything ("override=security disabled").
+          if [[ "$(spctl --status)" != "assessments enabled" ]]; then
+            sudo spctl --global-enable
+            [[ "$(spctl --status)" == "assessments enabled" ]]
+          fi
+
+          codesign --verify --strict --verbose=2 --test-requirement="=$developer_id" Peekaboo.dmg
+          spctl --assess --type open --context context:primary-signature --verbose Peekaboo.dmg 2>&1 | tee assessment.txt
+          grep -qx "source=Notarized Developer ID" assessment.txt
+
+          mount=$(mktemp -d)
+          hdiutil attach -readonly -nobrowse -noautoopen -mountpoint "$mount" Peekaboo.dmg
+          trap 'hdiutil detach "$mount" || hdiutil detach -force "$mount"' EXIT
+          app="$mount/Peekaboo.app"
+          # A link would have codesign check wherever it points rather than what the cask installs.
+          [[ -d "$app" && ! -L "$app" ]]
+          codesign --verify --deep --strict --verbose=2 --test-requirement="=identifier \"$BUNDLE_ID\" and $developer_id" "$app"
+          codesign --display --verbose=2 "$app" 2>&1 | tee signature.txt
+          grep -qx "Identifier=$BUNDLE_ID" signature.txt
+          grep -qx "TeamIdentifier=$TEAM_ID" signature.txt
+          spctl --assess --type execute --verbose "$app" 2>&1 | tee assessment.txt
+          grep -qx "source=Notarized Developer ID" assessment.txt
+          plist="$app/Contents/Info.plist"
+          [[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" == "$BUNDLE_ID" ]]
+          [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" == "$VERSION" ]]
+          [[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" == "$BUILD" ]]
+
+      - name: Rewrite version and sha256
+        if: steps.compare.outputs.version != ''
+        env:
+          VERSION: ${{ steps.compare.outputs.version }}
+        run: |
+          sha256=$(shasum -a 256 Peekaboo.dmg | cut -d ' ' -f 1)
+          sed -i '' -E \
+            -e "s|^  version \"[^\"]+\"$|  version \"$VERSION\"|" \
+            -e "s|^  sha256 \"[0-9a-f]{64}\"$|  sha256 \"$sha256\"|" \
+            "$CASK_PATH"
+          # Exactly one line each and nothing else, or the cask no longer has the shape this
+          # workflow expects.
+          [[ $(grep -cFx "  version \"$VERSION\"" "$CASK_PATH") == 1 ]]
+          [[ $(grep -cFx "  sha256 \"$sha256\"" "$CASK_PATH") == 1 ]]
+          [[ "$(git diff --numstat -- "$CASK_PATH")" == $'2\t2\t'"$CASK_PATH" ]]
+          git diff
+
+      - name: Hand the rewritten cask to the next jobs
+        if: steps.compare.outputs.version != ''
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: cask
+          path: ${{ env.CASK_PATH }}
+          if-no-files-found: error
+          retention-days: 7
+
+  verify:
+    needs: check
+    if: needs.check.outputs.version != ''
+    # Peekaboo runs on Apple Silicon only, and macos-26 runners are arm64.
+    runs-on: macos-26
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+      BUILD: ${{ needs.check.outputs.build }}
+    steps:
+      # Checks out this tap and registers the checkout as the tap, so the cask below is the one
+      # brew loads.
+      - name: Set up Homebrew
+        id: set-up-homebrew
+        uses: Homebrew/actions/setup-homebrew@848c272c7bfe984a197bd4d16383f4c106ec61e6 # 2026.09.21.1
+        with:
+          # The released Homebrew that users run, rather than the development branch a tap gets
+          # by default.
+          stable: true
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cask
+          path: Casks
+
+      - name: Style and audit
+        env:
+          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
+        run: |
+          git diff
+          brew style --cask "$TAP_NAME/$CASK"
+          # token_conflicts: homebrew/core has an unrelated formula named peekaboo. This tap's
+          # README installs the cask by its full name, and the formula's own peekaboo command keeps
+          # its link if both are installed.
+          brew audit --cask --strict --online --except=token_conflicts "$TAP_NAME/$CASK"
+
+      - name: Install, run and zap
+        env:
+          TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
+        run: |
+          brew install --cask "$TAP_NAME/$CASK"
+          launcher="$(brew --prefix)/bin/peekaboo"
+          [[ "$("$launcher" --version)" == "Peekaboo $VERSION ($BUILD)" ]]
+          brew uninstall --cask --zap "$TAP_NAME/$CASK"
+          [[ ! -e /Applications/Peekaboo.app && ! -L "$launcher" ]]
+
+  commit:
+    needs: [check, verify]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      VERSION: ${{ needs.check.outputs.version }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/download-artifact@3e5f45b2cfb9172054b4087a40e8e0b5a5461e7c # v8.0.1
+        with:
+          name: cask
+          path: Casks
+
+      - name: Commit and push to main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh auth setup-git
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add "$CASK_PATH"
+          git commit -m "$CASK $VERSION"
+          git show --stat HEAD
+          git push origin HEAD:main
