@@ -73,8 +73,8 @@ jobs:
   # test-bot tests formulae only. Its --only-tap-syntax step checks casks too (brew style, brew
   # readall and an offline brew audit of the whole tap), but nothing audits a cask online or
   # installs it. For a pull request that adds or changes a cask, the two jobs below do what
-  # test-bot does for a formula: brew style, brew audit --online (--new for a new cask) and an
-  # install, on macOS.
+  # test-bot does for a formula: brew style, brew audit --online (--new for a new cask, the
+  # signing audit on its own for a changed one) and an install, on macOS.
   changed-casks:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
@@ -132,7 +132,7 @@ jobs:
           TAP_NAME: ${{ steps.set-up-homebrew.outputs.tap-name }}
         run: |
           brew style --cask "$TAP_NAME/$CASK"
-          # Every audit a new cask gets (--new: also --online, --strict and --signing) or a changed
+          # Every audit a new cask gets (--new: also --online, --strict and signing) or a changed
           # one gets with --strict --online, except two that do not apply to this tap:
           #   github_repository  homebrew/cask's notability bar (stars, forks and watchers of the
           #                      upstream repository, and its age), for what it accepts from others
@@ -143,6 +143,12 @@ jobs:
             audit_args+=(--new)
           fi
           brew audit --cask "${audit_args[@]}" "$TAP_NAME/$CASK"
+          # Outside homebrew/cask only --new turns on the signing audit (Gatekeeper must accept the
+          # apps in the download), so a changed cask gets it on its own, as --only cannot be
+          # combined with --except.
+          if [[ "$NEW_CASK" != true ]]; then
+            brew audit --cask --new --only=signing "$TAP_NAME/$CASK"
+          fi
 
       - name: Install and zap
         env:
