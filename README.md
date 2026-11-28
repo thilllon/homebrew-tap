@@ -35,13 +35,21 @@ Like `brew install thilllon/tap/create-dotfiles`, this taps `thilllon/tap` if ne
 this cask. Keep the full name even after `brew trust thilllon/tap`: homebrew/core has an unrelated
 `peekaboo` formula, which is what `brew install peekaboo` installs.
 
+If Peekaboo is already in `/Applications`, installed from its disk image, that command stops with
+"It seems there is already an App at '/Applications/Peekaboo.app'". Add `--adopt` to have Homebrew
+take over that copy as it is:
+
+```shell
+brew install --cask --adopt thilllon/tap/peekaboo
+```
+
 After that, Peekaboo updates itself, downloading and installing new releases on its own, so
 `brew upgrade` leaves it alone. That is why the cask's version starts with the release's build
 number, as in `57,20261129-c176bc` (what `brew info` shows): `brew upgrade` compares the app's own
 version with that first part, and with a date and commit hash there it could replace a Peekaboo
 that updated itself with an older release.
 
-In a `Brewfile`:
+In a `Brewfile`, which adopts an existing copy by itself:
 
 ```ruby
 tap "thilllon/tap", trusted: true
