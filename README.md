@@ -49,7 +49,7 @@ number, as in `57,20261129-c176bc` (what `brew info` shows): `brew upgrade` comp
 version with that first part, and with a date and commit hash there it could replace a Peekaboo
 that updated itself with an older release.
 
-In a `Brewfile`, which adopts an existing copy by itself:
+In a `Brewfile` (`brew bundle` adopts an existing copy by itself):
 
 ```ruby
 tap "thilllon/tap", trusted: true
