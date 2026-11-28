@@ -7,11 +7,11 @@
 # cross-repository token), so this tap polls it instead and needs only its own GITHUB_TOKEN.
 #
 # A new version reaches main only after every check below has passed:
-#   check   latest.json names a higher build than the cask's version has; the disk image it names
-#           is downloaded and attached read-only on macOS: Gatekeeper must accept the disk image
-#           and the app in it as notarized, and the app must carry a valid Developer ID signature
-#           of team 2TVJLWWX33 for com.thilllon.Peekaboo and be the version and build latest.json
-#           names; only then are the cask's version and sha256 rewritten
+#   check   latest.json names a higher build than the one in the cask's version; the disk image
+#           it names is downloaded and attached read-only on macOS: Gatekeeper must accept the
+#           disk image and the app in it as notarized, and the app must carry a valid Developer
+#           ID signature of team 2TVJLWWX33 for com.thilllon.Peekaboo and be the version and
+#           build latest.json names; only then are the cask's version and sha256 rewritten
 #   verify  brew style, audit --online, install --cask, `peekaboo --version` and uninstall --zap,
 #           on macOS, run against exactly the rewritten file from `check`
 #   commit  that same file is committed and pushed to main
@@ -81,45 +81,40 @@ jobs:
             echo "::notice::main has moved since this run was queued; the next run will pick up any new version."
             exit 0
           fi
-          current=$(sed -nE 's|^  version "([^"]+)"$|\1|p' "$CASK_PATH")
-          # YYYYMMDD-<first six hex digits of the released commit>
+          # The cask's version is <build>,<version> (the cask says why in that order): the build
+          # number is the commit count of Peekaboo's main, the version YYYYMMDD-<first six hex
+          # digits of the released commit>.
+          build_pattern='^[1-9][0-9]*$'
           version_pattern='^[0-9]{8}-[0-9a-f]{6}$'
-          if ! [[ "$current" =~ $version_pattern ]]; then
-            echo "::error::Could not read a version from $CASK_PATH (got '$current')."
+          cask_version=$(sed -nE 's|^  version "([^"]+)"$|\1|p' "$CASK_PATH")
+          current_build=${cask_version%%,*}
+          current=${cask_version#*,}
+          if ! [[ "$current_build" =~ $build_pattern && "$current" =~ $version_pattern ]]; then
+            echo "::error::Could not read a build and a version from $CASK_PATH (got '$cask_version')."
             exit 1
           fi
           curl -fsSL --retry 3 -o latest.json "https://github.com/$SOURCE_REPOSITORY/releases/latest/download/latest.json"
           latest=$(jq -r .version latest.json)
+          latest_build=$(jq -r .build latest.json)
           if ! [[ "$latest" =~ $version_pattern ]]; then
             echo "::error::The latest release's latest.json names version '$latest', which is not YYYYMMDD-<sha6>."
-            exit 1
-          fi
-          if [[ "$latest" == "$current" ]]; then
-            echo "The cask has $current, the latest release: nothing to do."
-            exit 0
-          fi
-          # The hash in a version is not orderable, so compare build numbers (the commit count of
-          # Peekaboo's main), as the app's own updater does. Every release carries the latest.json
-          # it was published with, which names its build.
-          curl -fsSL --retry 3 -o current.json "https://github.com/$SOURCE_REPOSITORY/releases/download/v$current/latest.json"
-          current_build=$(jq -r --arg version "$current" 'select(.version == $version) | .build' current.json)
-          latest_build=$(jq -r .build latest.json)
-          build_pattern='^[1-9][0-9]*$'
-          if ! [[ "$current_build" =~ $build_pattern ]]; then
-            echo "::error::Could not read the build of $current from its release's latest.json (got '$current_build')."
             exit 1
           fi
           if ! [[ "$latest_build" =~ $build_pattern ]]; then
             echo "::error::The latest release's latest.json names build '$latest_build', which is not a build number."
             exit 1
           fi
+          # The hash in a version is not orderable, so compare build numbers, as the app's own
+          # updater does. The cask's build is that of the signed app in its disk image (the next
+          # step checked it when it wrote the cask), so no release asset changed since can make an
+          # older release look newer.
           if (( latest_build <= current_build )); then
             echo "The cask has $current (build $current_build) and the latest release is $latest (build $latest_build): nothing to do."
             exit 0
           fi
           # The disk image latest.json names must be the one the cask's url gives for that version,
           # since that is the file `brew install` will download.
-          placeholder='#{version}'
+          placeholder='#{version.csv.second}'
           url_template=$(sed -nE 's|^  url "([^"]+)"$|\1|p' "$CASK_PATH")
           url=${url_template//"$placeholder"/$latest}
           dmg=$(jq -r .dmg latest.json)
@@ -186,16 +181,17 @@ jobs:
         if: steps.compare.outputs.version != ''
         env:
           VERSION: ${{ steps.compare.outputs.version }}
+          BUILD: ${{ steps.compare.outputs.build }}
         run: |
           sha256=$(shasum -a 256 Peekaboo.dmg | cut -d ' ' -f 1)
           sed -i '' -E \
-            -e "s|^  version \"[^\"]+\"$|  version \"$VERSION\"|" \
+            -e "s|^  version \"[^\"]+\"$|  version \"$BUILD,$VERSION\"|" \
             -e "s|^  sha256 \"[0-9a-f]{64}\"$|  sha256 \"$sha256\"|" \
             "$CASK_PATH"
           git diff
           # Exactly one line each and nothing else, or the cask no longer has the shape this
           # workflow expects.
-          if [[ $(grep -cFx "  version \"$VERSION\"" "$CASK_PATH") != 1 ||
+          if [[ $(grep -cFx "  version \"$BUILD,$VERSION\"" "$CASK_PATH") != 1 ||
                 $(grep -cFx "  sha256 \"$sha256\"" "$CASK_PATH") != 1 ||
                 "$(git diff --numstat -- "$CASK_PATH")" != $'2\t2\t'"$CASK_PATH" ]]; then
             echo "::error::$CASK_PATH no longer has the one version line and the one sha256 line this workflow rewrites."

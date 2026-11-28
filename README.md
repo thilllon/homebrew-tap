@@ -33,8 +33,13 @@ brew install --cask thilllon/tap/peekaboo
 
 Like `brew install thilllon/tap/create-dotfiles`, this taps `thilllon/tap` if needed and trusts just
 this cask. Keep the full name even after `brew trust thilllon/tap`: homebrew/core has an unrelated
-`peekaboo` formula, which is what `brew install peekaboo` installs. After that, Peekaboo updates
-itself, downloading and installing new releases on its own, so `brew upgrade` leaves it alone.
+`peekaboo` formula, which is what `brew install peekaboo` installs.
+
+After that, Peekaboo updates itself, downloading and installing new releases on its own, so
+`brew upgrade` leaves it alone. That is why the cask's version starts with the release's build
+number, as in `57,20261129-c176bc` (what `brew info` shows): `brew upgrade` compares the app's own
+version with that first part, and with a date and commit hash there it could replace a Peekaboo
+that updated itself with an older release.
 
 In a `Brewfile`:
 
@@ -100,12 +105,12 @@ dispatch). When a newer version is out, it:
 `peekaboo` is released to GitHub Releases from its own repository, and the `latest.json` of the
 latest release is the source of truth for its version, as it is for the app's own updater.
 [`bump-peekaboo.yml`](.github/workflows/bump-peekaboo.yml) checks it every three hours (and on
-manual dispatch). When a release with a higher build number is out, it:
+manual dispatch). When a release with a higher build number than the cask's is out, it:
 
 1. verifies the release's disk image on macOS: Gatekeeper must accept the disk image and the app in
    it as notarized, and the app must have a valid Developer ID signature of team `2TVJLWWX33` for
    `com.thilllon.Peekaboo` and be the version and build `latest.json` names;
-2. rewrites `version` and `sha256` in the cask;
+2. rewrites `version` (build and version) and `sha256` in the cask;
 3. runs `brew style`, `brew audit --strict --online`, `brew install --cask`, `peekaboo --version`
    and `brew uninstall --cask --zap` on macOS;
 4. commits the cask to `main` only if all of that passed.
