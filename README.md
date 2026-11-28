@@ -114,14 +114,12 @@ GitHub disables scheduled workflows in a public repository after 60 days without
 commits count as activity, so this only happens after a long gap between releases, and
 create-dotfiles' release workflow checks `bump.yml` after every release. If it is not active, the
 release run fails and opens an issue in create-dotfiles that mentions the owner. Nothing checks
-`bump-peekaboo.yml` that way. To recover either:
+`bump-peekaboo.yml` that way. To recover (likewise for `bump-peekaboo.yml`):
 
 ```shell
 gh workflow enable bump.yml -R thilllon/homebrew-tap
 gh workflow run bump.yml -R thilllon/homebrew-tap
 ```
-
-(and the same with `bump-peekaboo.yml`).
 
 Nothing needs a token beyond each workflow's own `GITHUB_TOKEN`.
 

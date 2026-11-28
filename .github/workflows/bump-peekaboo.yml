@@ -227,9 +227,8 @@ jobs:
         run: |
           git diff
           brew style --cask "$TAP_NAME/$CASK"
-          # token_conflicts: homebrew/core has an unrelated formula named peekaboo. This tap's
-          # README installs the cask by its full name, and the formula's own peekaboo command keeps
-          # its link if both are installed.
+          # token_conflicts: homebrew/core has an unrelated formula named peekaboo, and this tap's
+          # README installs the cask by its full name, thilllon/tap/peekaboo.
           brew audit --cask --strict --online --except=token_conflicts "$TAP_NAME/$CASK"
 
       - name: Install, run and zap
