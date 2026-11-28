@@ -19,6 +19,10 @@
 # The commit is pushed from the commit the run started on. If main moved in the meantime the
 # push is rejected and the next scheduled run starts over, so a concurrent edit to the cask is
 # never overwritten.
+#
+# The steps on macOS run in macOS's /bin/bash 3.2, where `set -e` does not stop at a failing
+# `[[ ]]` or `(( ))`. Every check there is therefore an `if` that exits, or a plain command such
+# as grep.
 
 name: Bump peekaboo
 
@@ -144,7 +148,10 @@ jobs:
           # With its assessments off, spctl accepts anything ("override=security disabled").
           if [[ "$(spctl --status)" != "assessments enabled" ]]; then
             sudo spctl --global-enable
-            [[ "$(spctl --status)" == "assessments enabled" ]]
+            if [[ "$(spctl --status)" != "assessments enabled" ]]; then
+              echo "::error::Gatekeeper's assessments are off and could not be turned on."
+              exit 1
+            fi
           fi
 
           codesign --verify --strict --verbose=2 --test-requirement="=$developer_id" Peekaboo.dmg
@@ -156,7 +163,10 @@ jobs:
           trap 'hdiutil detach "$mount" || hdiutil detach -force "$mount"' EXIT
           app="$mount/Peekaboo.app"
           # A link would have codesign check wherever it points rather than what the cask installs.
-          [[ -d "$app" && ! -L "$app" ]]
+          if [[ ! -d "$app" || -L "$app" ]]; then
+            echo "::error::The disk image has no Peekaboo.app folder at its top."
+            exit 1
+          fi
           codesign --verify --deep --strict --verbose=2 --test-requirement="=identifier \"$BUNDLE_ID\" and $developer_id" "$app"
           codesign --display --verbose=2 "$app" 2>&1 | tee signature.txt
           grep -qx "Identifier=$BUNDLE_ID" signature.txt
@@ -164,9 +174,13 @@ jobs:
           spctl --assess --type execute --verbose "$app" 2>&1 | tee assessment.txt
           grep -qx "source=Notarized Developer ID" assessment.txt
           plist="$app/Contents/Info.plist"
-          [[ "$(plutil -extract CFBundleIdentifier raw -o - "$plist")" == "$BUNDLE_ID" ]]
-          [[ "$(plutil -extract CFBundleShortVersionString raw -o - "$plist")" == "$VERSION" ]]
-          [[ "$(plutil -extract CFBundleVersion raw -o - "$plist")" == "$BUILD" ]]
+          identifier=$(plutil -extract CFBundleIdentifier raw -o - "$plist")
+          short_version=$(plutil -extract CFBundleShortVersionString raw -o - "$plist")
+          bundle_version=$(plutil -extract CFBundleVersion raw -o - "$plist")
+          if [[ "$identifier" != "$BUNDLE_ID" || "$short_version" != "$VERSION" || "$bundle_version" != "$BUILD" ]]; then
+            echo "::error::The disk image holds $identifier $short_version (build $bundle_version), not $BUNDLE_ID $VERSION (build $BUILD), which latest.json names."
+            exit 1
+          fi
 
       - name: Rewrite version and sha256
         if: steps.compare.outputs.version != ''
@@ -178,12 +192,15 @@ jobs:
             -e "s|^  version \"[^\"]+\"$|  version \"$VERSION\"|" \
             -e "s|^  sha256 \"[0-9a-f]{64}\"$|  sha256 \"$sha256\"|" \
             "$CASK_PATH"
+          git diff
           # Exactly one line each and nothing else, or the cask no longer has the shape this
           # workflow expects.
-          [[ $(grep -cFx "  version \"$VERSION\"" "$CASK_PATH") == 1 ]]
-          [[ $(grep -cFx "  sha256 \"$sha256\"" "$CASK_PATH") == 1 ]]
-          [[ "$(git diff --numstat -- "$CASK_PATH")" == $'2\t2\t'"$CASK_PATH" ]]
-          git diff
+          if [[ $(grep -cFx "  version \"$VERSION\"" "$CASK_PATH") != 1 ||
+                $(grep -cFx "  sha256 \"$sha256\"" "$CASK_PATH") != 1 ||
+                "$(git diff --numstat -- "$CASK_PATH")" != $'2\t2\t'"$CASK_PATH" ]]; then
+            echo "::error::$CASK_PATH no longer has the one version line and the one sha256 line this workflow rewrites."
+            exit 1
+          fi
 
       - name: Hand the rewritten cask to the next jobs
         if: steps.compare.outputs.version != ''
@@ -237,9 +254,16 @@ jobs:
         run: |
           brew install --cask "$TAP_NAME/$CASK"
           launcher="$(brew --prefix)/bin/peekaboo"
-          [[ "$("$launcher" --version)" == "Peekaboo $VERSION ($BUILD)" ]]
+          printed=$("$launcher" --version)
+          if [[ "$printed" != "Peekaboo $VERSION ($BUILD)" ]]; then
+            echo "::error::peekaboo --version printed '$printed', not 'Peekaboo $VERSION ($BUILD)'."
+            exit 1
+          fi
           brew uninstall --cask --zap "$TAP_NAME/$CASK"
-          [[ ! -e /Applications/Peekaboo.app && ! -L "$launcher" ]]
+          if [[ -e /Applications/Peekaboo.app || -L "$launcher" ]]; then
+            echo "::error::brew uninstall --cask --zap left /Applications/Peekaboo.app or the peekaboo link behind."
+            exit 1
+          fi
 
   commit:
     needs: [check, verify]
