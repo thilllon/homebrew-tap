@@ -4,8 +4,8 @@ cask "peekaboo" do
   # two releases of one day by their commit hashes, and would take 20261126-6c7b06 (build 48) for
   # older than 20261126-85dff6 (build 42). Next to a build number the app always counts as up to
   # date, so `brew upgrade` leaves Peekaboo to its own updater.
-  version "64,20261129-d7124e"
-  sha256 "13f3df0e8140aef8083b6a6b0728bb99eaf36a1bc3f7ec80e57012b7f60ae324"
+  version "67,20261130-dceb53"
+  sha256 "a2692e55ddd2faab2aa0772c66c376c2d276d31622ff933c6ca0124f71a4c8be"
 
   url "https://github.com/thilllon/peekaboo/releases/download/v#{version.csv.second}/Peekaboo-#{version.csv.second}.dmg"
   name "Peekaboo"
