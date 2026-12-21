@@ -1,8 +1,8 @@
 class CreateDotfiles < Formula
   desc "Collect your dotfiles into a timestamped folder, zip or tar.gz"
   homepage "https://github.com/thilllon/create-dotfiles"
-  url "https://registry.npmjs.org/create-dotfiles/-/create-dotfiles-3.2.5.tgz"
-  sha256 "1a0c8d93e9fffcdfb071713536a065884573dbabccba926bb8f6e00988d7e764"
+  url "https://registry.npmjs.org/create-dotfiles/-/create-dotfiles-3.2.6.tgz"
+  sha256 "b963b2d920bb7869f4e9422cb1a2fa70edbf38fb98e3ec9dcce0b949a6a32bdd"
   license "MIT"
 
   depends_on "node"
